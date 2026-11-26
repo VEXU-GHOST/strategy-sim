@@ -4,6 +4,11 @@ Independent, runnable Python strategy-simulation + RL pipeline. You **do not** n
 
 **This is a research strategy surrogate, NOT an exact official gameplay/physics simulator.** Read the `GAME_ASSUMPTIONS.md` before interpreting performance numbers.
 
+> **Integrated:** `run.py` now defaults to `--env field`, which trains on the teammate's
+> `rl_game/env/vex_field_environment` engine through `vex_rl/field_backend.py` and
+> `config_override_field.json`. Pass `--env surrogate` for the abstract
+> simulator described below.
+
 ## One-minute start (PowerShell / VSCode)
 
 From your existing `strategy-sim` folder, download `VEX_Strategy_RL_Full.zip` into that folder and run:

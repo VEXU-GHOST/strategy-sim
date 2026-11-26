@@ -1,6 +1,7 @@
 """Semi-Markov PPO: game-time gamma/lambda discounts for variable macro-action durations."""
 from __future__ import annotations
 import csv
+import json
 from dataclasses import dataclass
 from pathlib import Path
 import random
@@ -11,7 +12,7 @@ from torch import nn
 from .evaluate import evaluate_policy, policy_predictor, print_summary
 from .model import MaskedActorCritic, load_checkpoint, save_checkpoint
 from .policies import choose_action
-from .simulator import StrategyEnv
+from .envs import make_env
 
 
 @dataclass
@@ -64,7 +65,7 @@ def behavior_clone(model: MaskedActorCritic, config: dict, episodes: int, seed: 
     """Optional short heuristic warm start. Subsequent updates optimize PPO reward."""
     if episodes <= 0:
         return 0
-    env = StrategyEnv(config, opponent="greedy", seed=seed)
+    env = make_env(config, opponent="greedy", seed=seed)
     observations, masks, actions = [], [], []
     for episode in range(episodes):
         obs, _ = env.reset(seed=seed + episode)
@@ -105,7 +106,7 @@ def train_policy(config: dict, *, opponent: str, steps: int, seed: int, save: st
     random.seed(seed)
     torch.set_num_threads(1)
     params = params or PPOParams.from_config(config)
-    empty = StrategyEnv(config, seed=seed)
+    empty = make_env(config, seed=seed)
     obs_dim, n_actions = empty.encoder.obs_dim, len(empty.codec)
     opponent_model = (load_checkpoint(opponent_checkpoint, obs_dim, n_actions, config, device=device)
                       if opponent_checkpoint else None)
@@ -113,7 +114,7 @@ def train_policy(config: dict, *, opponent: str, steps: int, seed: int, save: st
         raise ValueError("selfplay needs --opponent-checkpoint")
     opponent_predictor = (policy_predictor(opponent_model, deterministic=False, device=device)
                           if opponent_model else None)
-    env = StrategyEnv(config, opponent=opponent, seed=seed, opponent_predictor=opponent_predictor)
+    env = make_env(config, opponent=opponent, seed=seed, opponent_predictor=opponent_predictor)
     model = (load_checkpoint(load, obs_dim, n_actions, config, device=device) if load else
              MaskedActorCritic(obs_dim, n_actions, params.hidden).to(device))
     if bc_episodes and not load:
@@ -224,8 +225,8 @@ def run_curriculum(config: dict, steps_per_stage: int, seed: int, out_dir: str,
     output.mkdir(parents=True, exist_ok=True)
     previous = None
     records = []
-    for stage_index, opponent in enumerate(("none", "greedy", "mixed", "selfplay")):
-        label = ("no_opponent", "greedy", "mixed", "selfplay")[stage_index]
+    stages = (("none", "no_opponent"), ("greedy", "greedy"), ("mixed", "mixed"), ("selfplay", "selfplay"))
+    for stage_index, (opponent, label) in enumerate(stages):
         print(f"\n===== Stage {stage_index + 1}/4: {label} =====", flush=True)
         target = output / f"ppo_{label}.pt"
         frozen = str(previous) if opponent == "selfplay" else None
@@ -240,7 +241,6 @@ def run_curriculum(config: dict, steps_per_stage: int, seed: int, out_dir: str,
                                      seed=seed + 10000, model=model, device=device)
             print_summary(result)
             records.append({"stage": label, **result})
-    import json
     (output / "curriculum_summary.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
     with (output / "curriculum_summary.csv").open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(records[0]))

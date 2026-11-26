@@ -4,10 +4,9 @@ import csv
 import json
 from pathlib import Path
 import numpy as np
-from .config import load_config
 from .model import MaskedActorCritic, load_checkpoint
 from .policies import choose_action
-from .simulator import StrategyEnv
+from .envs import make_env
 
 
 def policy_predictor(model: MaskedActorCritic, deterministic: bool = True, device="cpu"):
@@ -28,7 +27,7 @@ def evaluate_policy(config: dict, policy: str, opponent: str = "greedy", episode
     if opponent == "selfplay" and opponent_model is None:
         raise ValueError("selfplay evaluation requires opponent checkpoint")
     predictor = policy_predictor(opponent_model, deterministic, device) if opponent_model is not None else None
-    env = StrategyEnv(config, opponent=opponent, seed=seed, opponent_predictor=predictor)
+    env = make_env(config, opponent=opponent, seed=seed, opponent_predictor=predictor)
     results = []
     for episode in range(episodes):
         obs, _ = env.reset(seed=seed + episode)

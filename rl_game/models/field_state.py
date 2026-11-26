@@ -10,18 +10,18 @@ FIELD_SIZE = 6
 
 class FieldState():
 
-    # Everything commented out here is to be implemented into a later version, only doing map, score, and time for now.
+    # Everything commented out here is to be implemented into a later version, only doing map, tasks, score, and time for now.
     def __init__(self):
         # self.ally_zones = np.zeros(FIELD_SIZE, FIELD_SIZE)
-        self.curr_tasks = []
         # self.enemy_zones = np.zeros(FIELD_SIZE, FIELD_SIZE)
         # self.likely_targets = np.full(shape=(FIELD_SIZE, FIELD_SIZE), fill_value="E")
+        # self.toggle_states = ['R', 'B', 'Y', 'G']
+        # self.high_val_obj = np.full(shape=(FIELD_SIZE, FIELD_SIZE), fill_value=0) 
         self.map = np.full(shape=(FIELD_SIZE, FIELD_SIZE), fill_value="E") 
         self.map[4, 1] = "C" # cone
         self.map[1, 4] = "G" # goal
         self.map[0, 0] = "B" # bot
-        # self.toggle_states = ['R', 'B', 'Y', 'G']
-        # self.high_val_obj = np.full(shape=(FIELD_SIZE, FIELD_SIZE), fill_value=0) 
+        self.curr_tasks = []
         self.game_score = 0
         self.time_left = 120
 

@@ -1,5 +1,23 @@
 # VEX U Override RL 코드 설치 · 실행 안내
 
+## 0. (신규) 필드 환경과 연결된 학습
+
+이제 `run.py`는 기본적으로 Marcus의 필드 엔진(`rl_game/env/vex_field_environment`) 위에서 학습합니다.
+이 엔진은 경로 탐색, 이동 시간, 로봇 충돌을 실제로 시뮬레이션합니다. 기존의 추상 시뮬레이터를 쓰려면 `--env surrogate`를 붙이세요.
+
+```powershell
+cd .\rl_game\strategy_rl
+python run.py test        # 전체 테스트 (추상 + 필드)
+python run.py smoke       # 필드 백엔드 빠른 점검
+python run.py curriculum --steps-per-stage 20000 --eval-episodes 20 --out-dir outputs/field_curriculum
+python run.py --env surrogate smoke   # 예전 추상 시뮬레이터
+```
+
+- 필드 배치와 Override 규칙 설정 파일은 `config_override_field.json`입니다. 그 안의 `field_env`가 엔진 설정 그대로이고, 골·토글·로더 좌표는 이것 하나만 고치면 됩니다.
+- 구현된 Override 규칙: 상대 동맹 골 보호, 핀 1개·컵 1개 보유 제한, 프리로드, 매치로드는 드라이버 시간에만 가능, 토글에 따른 노란 면 소유, 미드필드 골 노란 면은 경기 종료 시 미드필드 로봇 수가 많은 팀 소유, 미드필드 로봇당 8점, 자율 보너스 12점.
+- **좌표는 아직 초안입니다.** 규칙서 설명과 영상 기반 레퍼런스를 바탕으로 잡았습니다. 공식 필드 도면 값으로 바꾼 뒤 다시 학습하세요.
+- 추상 시뮬레이터(`config.json`)로 학습한 체크포인트는 필드 백엔드에서 로드되지 않습니다(관측 차원·행동 수가 다름).
+
 ## 1. 압축 풀기
 
 기존 VSCode에서 `strategy-sim` 폴더를 열고, 다운로드한 `VEX_Strategy_RL_Full.zip`을 `strategy-sim` 폴더에 놓으세요.

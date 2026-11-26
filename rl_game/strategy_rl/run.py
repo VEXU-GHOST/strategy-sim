@@ -6,13 +6,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from vex_rl.config import load_config
+from vex_rl.config import DEFAULT_CONFIG, FIELD_CONFIG, load_config
 from vex_rl.contract import check_contract
 from vex_rl.evaluate import (evaluate_baselines, evaluate_policy, plot_history,
                              print_summary)
 from vex_rl.model import load_checkpoint
 from vex_rl.policies import choose_action
-from vex_rl.simulator import StrategyEnv
+from vex_rl.envs import make_env
 from vex_rl.trainer import PPOParams, run_curriculum, train_policy
 
 ROOT = Path(__file__).resolve().parent
@@ -20,7 +20,10 @@ ROOT = Path(__file__).resolve().parent
 
 def main():
     parser = argparse.ArgumentParser(description="VEX U Override / centralized Masked PPO strategy RL")
-    parser.add_argument("--config", default=str(ROOT / "config.json"), help="editable config JSON")
+    parser.add_argument("--env", choices=["field", "surrogate"], default="field",
+                        help="field = teammate vex_field_environment engine (config_override_field.json); "
+                             "surrogate = abstract event simulator (config.json)")
+    parser.add_argument("--config", default=None, help="editable config JSON (overrides --env default)")
     parser.add_argument("--device", default="cpu", help="torch device, default cpu")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("smoke", help="validate environment + 64-step PPO training")
@@ -62,7 +65,8 @@ def main():
     plot.add_argument("--histories", nargs="+", required=True, help="history_*.csv paths")
     plot.add_argument("--out", default="outputs/training_curve.png")
     args = parser.parse_args()
-    cfg = load_config(args.config)
+    cfg = load_config(args.config or (FIELD_CONFIG if args.env == "field" else DEFAULT_CONFIG))
+    print(f"backend={cfg.get('backend', 'surrogate')} config={cfg['version']}")
 
     if args.command == "test":
         suite = unittest.defaultTestLoader.discover(str(ROOT / "tests"), pattern="test_*.py")
@@ -70,7 +74,7 @@ def main():
         if not outcome.wasSuccessful():
             raise SystemExit(1)
     elif args.command == "smoke":
-        env = StrategyEnv(cfg, opponent="greedy", seed=44)
+        env = make_env(cfg, opponent="greedy", seed=44)
         check_contract(env)
         print(f"Environment contract OK: obs={env.encoder.obs_dim}, actions={len(env.codec)}, "
               f"match={env.total_time:.0f}s")
@@ -82,7 +86,7 @@ def main():
             print_summary(result)
         print("SMOKE TEST PASSED")
     elif args.command == "demo":
-        env = StrategyEnv(cfg, opponent=args.opponent, seed=args.seed)
+        env = make_env(cfg, opponent=args.opponent, seed=args.seed)
         obs, _ = env.reset(seed=args.seed)
         finished = False
         while not finished:
@@ -104,7 +108,7 @@ def main():
                        out_dir=args.out_dir, eval_episodes=args.eval_episodes,
                        bc_episodes=args.bc_episodes, device=args.device)
     elif args.command == "eval":
-        probe = StrategyEnv(cfg)
+        probe = make_env(cfg)
         model = (load_checkpoint(args.model, probe.encoder.obs_dim, len(probe.codec), cfg, args.device)
                  if args.model else None)
         adversary = (load_checkpoint(args.opponent_checkpoint, probe.encoder.obs_dim, len(probe.codec), cfg, args.device)
