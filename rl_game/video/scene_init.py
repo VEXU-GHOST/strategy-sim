@@ -39,7 +39,7 @@ class VexSim(Scene):
         replay = load_replay(recording_path())
         initial = replay.snapshots[0]
         self._layout(initial.match)
-        self.add(self._board(), self.panel)
+        self.add(self._board(), self._spawn_markers(initial), self.panel)
         dynamic = VGroup()
         self.add(dynamic)
         self.displayed_step = None
@@ -53,6 +53,14 @@ class VexSim(Scene):
                           run_time=replay.duration)
             self._show(dynamic, replay.snapshots[-1])
             self.wait(0.75)
+
+    def get_moving_and_static_mobjects(self, animations):
+        """Render moving groups through their roots so each frame uses their current children."""
+        moving, static = super().get_moving_and_static_mobjects(animations)
+        # Cairo retains this list for the full animation. Keeping the children
+        # here too would draw the first tick's children after we replace them.
+        descendants = {child for group in moving for child in group.get_family()[1:]}
+        return [mob for mob in moving if mob not in descendants], static
 
     def _layout(self, match: dict[str, str]) -> None:
         """Scale the logged grid to fit beside the scoreboard."""
@@ -92,6 +100,15 @@ class VexSim(Scene):
     def _point(self, row: dict[str, str]) -> np.ndarray:
         """Map centered simulation feet into the Manim scene."""
         return self.origin + self.scale_ft * np.array([float(row["x_ft"]), float(row["y_ft"]), 0])
+
+    def _spawn_markers(self, initial: Snapshot) -> VGroup:
+        """Draw a fixed, team-colored square at each robot's first logged position."""
+        side = 2.5 * self.style["markers"]["robot_radius"]
+        return VGroup(*(
+            Square(side_length=side, color=self.colors[row["team"]], stroke_width=1.75,
+                   stroke_opacity=0.55, fill_opacity=0).move_to(self._point(row))
+            for row in initial.entities["robots"]
+        ))
 
     @lru_cache(maxsize=256)
     def _text(self, value: str, size: str, color: str) -> Text:
