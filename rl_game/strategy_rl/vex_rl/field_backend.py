@@ -11,6 +11,7 @@ surrogate's 0..12 frame (``+half``). Team 0 = red = A0/A1.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 from copy import deepcopy
 from functools import lru_cache
 import heapq
@@ -18,7 +19,7 @@ import math
 import os
 from pathlib import Path
 import sys
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 import numpy as np
 
@@ -35,6 +36,12 @@ from vex_field_environment import Action as NativeAction, GameEnv  # noqa: E402
 from vex_field_environment.actions import prepare_action  # noqa: E402
 from vex_field_environment.movement import AllowanceMap, segment_distance  # noqa: E402
 from vex_field_environment.states import EPS, ITEM_TYPES, PIN_FACES  # noqa: E402
+
+if TYPE_CHECKING:
+    from logger.recorder import MatchRecorder
+
+match_recorder_factory: ContextVar[Callable[[], MatchRecorder] | None] = ContextVar(
+    "match_recorder_factory", default=None)
 
 TEAM_COLOR = ("red", "blue")
 CUP = ITEM_TYPES.index("cup")
@@ -201,10 +208,15 @@ class FieldStrategyEnv:
         self.goal_spec = {g["id"]: g for g in self.cfg["goals"]}
         self.source_spec = {s["id"]: s for s in self.cfg["sources"]}
         self.toggle_spec = {t["id"]: t for t in self.cfg["toggles"]}
+        self._recorder: MatchRecorder | None = None
         self.reset(seed)
 
     # ------------------------------------------------------------------ setup
     def reset(self, seed: int | None = None):
+        if self._recorder is not None:
+            self._recorder.close()
+        recorder_factory = match_recorder_factory.get()
+        self._recorder = recorder_factory() if recorder_factory is not None else None
         if seed is not None or not hasattr(self, "rng"):
             self.rng = np.random.default_rng(seed)
         engine_cfg = deepcopy(self.cfg["field_env"])
@@ -650,7 +662,10 @@ class FieldStrategyEnv:
     def _dispatch(self, robot_id: str, action_id: int) -> bool:
         action_id = int(action_id)
         if not 0 <= action_id < len(self.codec) or not self.action_mask(robot_id)[action_id]:
-            raise ValueError(f"illegal action {action_id} for {robot_id} at t={self.time:.3f}")
+            reason = f"illegal action {action_id} for {robot_id} at t={self.time:.3f}"
+            if self._recorder is not None:
+                self._recorder.submit(self.field, robot_id, action_id=action_id, reason=reason)
+            raise ValueError(reason)
         team = self.field.robots[robot_id].team
         action = self.codec.decode(action_id)
         duplicate = bool(action.target) and any(
@@ -659,9 +674,13 @@ class FieldStrategyEnv:
             for rid, p in self.pending.items())
         self.stats["duplicate_targets"][team] += duplicate
         destination = self.destination(robot_id, action)
+        requested = action
+        native, rejection_reason = None, None
         try:
-            task = self._start_native(robot_id, self.to_native(robot_id, action))
-        except ValueError:
+            native = self.to_native(robot_id, action)
+            task = self._start_native(robot_id, native)
+        except ValueError as exc:
+            rejection_reason = str(exc)
             # Planner refused (e.g. unreachable target): spend a WAIT so time advances.
             self.stats["rejected_actions"][team] += 1
             self.stats["failed_actions"][team] += 1
@@ -671,6 +690,9 @@ class FieldStrategyEnv:
         self.stats["actions"][team] += 1
         self.stats["trace"].append((round(self.time, 3), robot_id, str(action), round(task.estimated_duration, 3)))
         self._version += 1
+        if self._recorder is not None:
+            self._recorder.submit(self.field, robot_id, action_id=action_id, action=requested,
+                                  native=native, dispatched=task.action, reason=rejection_reason)
         return duplicate
 
     def _launch_opponents(self):
@@ -734,26 +756,35 @@ class FieldStrategyEnv:
             raise RuntimeError("episode finished; call reset()")
         reward_cfg = self.cfg["reward"]
         robot_id = self.active_robot
+        recorder = self._recorder
+        if recorder is not None:
+            recorder.start(self.engine, strategy=self)
         duplicate = self._dispatch(robot_id, action_id)
+        submission = recorder.submissions[robot_id] if recorder is not None else None
         penalty = float(reward_cfg["duplicate_target_penalty"]) * duplicate
         if self.pending[robot_id].action.verb == "WAIT":
             penalty += float(reward_cfg["wait_penalty_per_second"]) * float(self.cfg["action_seconds"]["wait"])
         next_idle = self._next_friendly_idle()
         if next_idle is not None:
             self.active_robot = next_idle
+            if recorder is not None:
+                recorder.decision(self, submission, -penalty)
             return self.observation(), -penalty, False, False, self._stats_info(0.0)
 
         t_start = self.time
         old = self.scores()
         reward = -penalty
         while True:
-            _, _, engine_done, info = self.engine.step()
+            snapshot, native_rewards, engine_done, info = self.engine.step()
             self._version += 1
             self._record(info["results"])
             if not self.auto_done and self.time >= self.auto_time - 1e-9:
                 reward += self._end_autonomous()
             if engine_done:
                 self.done, self.active_robot = True, None
+            if recorder is not None:
+                recorder.tick(self.engine, snapshot, native_rewards, info, strategy=self)
+            if engine_done:
                 break
             self._launch_opponents()
             self.active_robot = self._next_friendly_idle()
@@ -765,4 +796,6 @@ class FieldStrategyEnv:
         if self.done:
             reward += float(reward_cfg["terminal_win_bonus"]) * float(np.sign(diff))
         obs = self.encoder.empty() if self.done else self.observation()
+        if recorder is not None:
+            recorder.decision(self, submission, reward)
         return obs, float(reward), self.done, False, self._stats_info(self.time - t_start)

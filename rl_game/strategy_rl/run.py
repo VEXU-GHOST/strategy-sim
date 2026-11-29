@@ -2,7 +2,10 @@
 from __future__ import annotations
 import argparse
 from dataclasses import replace
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -25,9 +28,11 @@ def main():
                              "surrogate = abstract event simulator (config.json)")
     parser.add_argument("--config", default=None, help="editable config JSON (overrides --env default)")
     parser.add_argument("--device", default="cpu", help="torch device, default cpu")
+    parser.add_argument("--record", action="store_true",
+                        help="record every field tick to CSV in rl_game/logger/run_files")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("smoke", help="validate environment + 64-step PPO training")
-    sub.add_parser("test", help="run all unit and integration tests")
+    sub.add_parser("test", help="run all tests, then record and render one field match")
     demo = sub.add_parser("demo", help="print one match with a heuristic policy")
     demo.add_argument("--policy", choices=["random", "greedy", "coordination"], default="coordination")
     demo.add_argument("--opponent", choices=["none", "greedy", "random", "coordination", "mixed"], default="greedy")
@@ -67,12 +72,27 @@ def main():
     args = parser.parse_args()
     cfg = load_config(args.config or (FIELD_CONFIG if args.env == "field" else DEFAULT_CONFIG))
     print(f"backend={cfg.get('backend', 'surrogate')} config={cfg['version']}")
+    if args.record or args.command == "test":
+        sys.path.insert(0, str(ROOT.parent))
+    if args.record and args.command != "test":
+        if cfg.get("backend") != "field":
+            parser.error("--record requires the tick-based field backend")
+        from logger.recorder import DEFAULT_OUTPUT_DIR, record_matches
 
+        print(f"Tick logs: {DEFAULT_OUTPUT_DIR}")
+        with record_matches():
+            _run_command(args, cfg)
+    else:
+        _run_command(args, cfg)
+
+
+def _run_command(args, cfg):
     if args.command == "test":
         suite = unittest.defaultTestLoader.discover(str(ROOT / "tests"), pattern="test_*.py")
         outcome = unittest.TextTestRunner(verbosity=2).run(suite)
         if not outcome.wasSuccessful():
             raise SystemExit(1)
+        _record_test_replay(cfg if cfg.get("backend") == "field" else load_config(FIELD_CONFIG))
     elif args.command == "smoke":
         env = make_env(cfg, opponent="greedy", seed=44)
         check_contract(env)
@@ -86,15 +106,7 @@ def main():
             print_summary(result)
         print("SMOKE TEST PASSED")
     elif args.command == "demo":
-        env = make_env(cfg, opponent=args.opponent, seed=args.seed)
-        obs, _ = env.reset(seed=args.seed)
-        finished = False
-        while not finished:
-            a = choose_action(env, env.active_robot, args.policy, env.rng)
-            obs, reward, finished, _, info = env.step(a)
-        for t, robot, action, duration in env.stats["trace"][:args.limit]:
-            print(f"{t:6.2f}s {robot}: {action:30s} duration={duration:5.2f}s")
-        print("Final match:", {key: info[key] for key in ("our_score", "opponent_score", "win", "awp_ours", "scored_pins", "duplicate_targets")})
+        _play_demo(cfg, policy=args.policy, opponent=args.opponent, seed=args.seed, limit=args.limit)
     elif args.command == "baselines":
         evaluate_baselines(cfg, args.opponent, args.episodes, args.seed, args.out_dir)
     elif args.command == "train":
@@ -121,6 +133,42 @@ def main():
         print(f"Saved evaluation to {args.csv}")
     elif args.command == "plot":
         print(f"Saved plot to {plot_history(args.histories, args.out)}")
+
+
+def _play_demo(cfg, *, policy, opponent, seed, limit):
+    """Play a complete match and print the selected trace lines and final score."""
+    env = make_env(cfg, opponent=opponent, seed=seed)
+    env.reset(seed=seed)
+    finished = False
+    while not finished:
+        action = choose_action(env, env.active_robot, policy, env.rng)
+        _, _, finished, _, info = env.step(action)
+    for t, robot, action, duration in env.stats["trace"][:limit]:
+        print(f"{t:6.2f}s {robot}: {action:30s} duration={duration:5.2f}s")
+    print("Final match:", {key: info[key] for key in (
+        "our_score", "opponent_score", "win", "awp_ours", "scored_pins", "duplicate_targets")})
+
+
+def _record_test_replay(cfg):
+    """Record one seeded field match and render its CSVs to an MP4 beside them."""
+    from logger.recorder import record_matches
+
+    with record_matches() as recordings:
+        _play_demo(cfg, policy="coordination", opponent="greedy", seed=42, limit=0)
+    (recording,) = recordings
+    movie = recording / "replay.mp4"
+    print(f"Recorded field match in {recording}", flush=True)
+    print("Rendering replay with Manim...", flush=True)
+    with tempfile.TemporaryDirectory(prefix="vex-manim-") as media_dir:
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "manim", "-ql", "--format", "mp4",
+             "--media_dir", media_dir, "--output_file", str(movie), "scene_init.py", "VexSim"],
+            cwd=ROOT.parent / "video",
+            env={**os.environ, "VEX_REPLAY_DIR": str(recording)},
+        )
+    if result.returncode or not movie.is_file() or not movie.stat().st_size:
+        raise SystemExit(f"Manim failed to write the replay to {movie}")
+    print(f"Saved replay to {movie}")
 
 
 if __name__ == "__main__":
